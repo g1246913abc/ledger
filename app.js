@@ -266,7 +266,7 @@ const ENT = {
     F('cycle', '週期', 'select', { opts: [['每月', '每月'], ['每週', '每週'], ['每年', '每年']] }), F('anchor_day', '每月幾號扣款（1–31）', 'number'),
     F('next_date', '下次扣款日（到這天會自動入帳）', 'date'), F('auto_post', '自動入帳', 'check'), F('active', '使用中', 'check')], defaults: { currency: 'TWD', cycle: '每月', fee: 0, auto_post: true, active: true } },
   inst: { table: 'installments', title: '分期', prefix: 'P', list: () => S.insts, back: 'subs', fields: () => [
-    F('name', '名稱', 'text', { req: 1 }), F('card_id', '信用卡', 'select', { opts: S.accts.filter(a => a.kind === '信用卡' && a.active).map(a => [a.id, a.name]), blank: 1 }),
+    F('name', '名稱', 'text', { req: 1 }), F('card_id', '扣款帳戶（信用卡、銀行、現金都可以）', 'select', { opts: KO.slice().reverse().flatMap(k => S.accts.filter(a => a.kind === k && a.active && !hiddenAcct(a)).map(a => [a.id, k + '｜' + a.name + (a.currency !== 'TWD' ? '（' + a.currency + '）' : '')])), blank: 1 }),
     F('item_id', '支出項目', 'select', { opts: S.items.filter(i => i.type === '支' && i.active).map(i => [i.id, i.group_name + '／' + i.name]), blank: 1 }),
     F('total_amount', '總金額', 'number', { req: 1 }), F('periods', '分幾期', 'number', { req: 1 }), F('per_period', '每期金額（留空＝總金額÷期數）', 'number'),
     F('fee', '每期手續費（會另開一列記帳）', 'number'), F('anchor_day', '每月幾號扣款（1–31）', 'number'), F('posted_periods', '已入帳期數', 'number'),
