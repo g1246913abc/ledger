@@ -433,7 +433,7 @@ function catBars(m, withBudget) {
   const mx = Math.max(1, ...data.map(d => d.a));
   return data.map(d => {
     const pct = withBudget && d.b ? Math.min(100, d.a / d.b * 100) : d.a / mx * 100;
-    return '<div class="crow"><div><span>' + esc(d.g) + '</span><b>' + money(d.a) + (withBudget && d.b ? ' <small>/ ' + money(d.b) + '</small>' : '') + '</b></div><div class="bar ' + (withBudget && d.b && d.a > d.b ? 'over' : '') + '"><i style="width:' + pct + '%"></i></div></div>';
+    return '<div class="crow click" data-act="catOpen" data-g="' + esc(d.g) + '" data-m="' + m + '"><div><span>' + esc(d.g) + ' <small class="mute">›</small></span><b>' + money(d.a) + (withBudget && d.b ? ' <small>/ ' + money(d.b) + '</small>' : '') + '</b></div><div class="bar ' + (withBudget && d.b && d.a > d.b ? 'over' : '') + '"><i style="width:' + pct + '%"></i></div></div>';
   }).join('');
 }
 function fxPanel() {
@@ -546,6 +546,30 @@ function reportView() {
     '<div class="sum"><div>收入<b class="i">' + money(inc) + '</b></div><div>支出<b class="e">' + money(exp) + '</b></div><div>結餘<b>' + money(inc - exp) + '</b></div></div>' +
     '<div class="panel"><h3>近 12 個月收支</h3>' + trend(12, m) + '</div>' +
     '<div class="two"><div class="panel"><h3>分類支出與預算 <button class="btn sm sec" data-act="budgetEdit">設定預算</button></h3>' + catBars(m, true) + '</div><div class="panel"><h3>和上月、去年同月比較</h3>' + compareTable(m) + '</div></div>';
+}
+function drillData(g, m) {
+  const grpOf = id => (S.items.find(i => i.id === id) || {}).group_name || '未分類';
+  const by = {}, list = [];
+  S.txs.forEach(t => {
+    if (t.type === '轉帳') return;
+    let hit = false;
+    if (t.type === '支') {
+      if (grpOf(t.item_id) === g) { const k = itemName(t.item_id) || '未分類', v = num(t.twd_amount); (by[k] = by[k] || { n: k, a: 0, c: 0 }); by[k].a += v; by[k].c++; hit = true; }
+    }
+    if (g === '金融費用' && num(t.fee_twd) !== 0) { const k = '手續費（記帳時附帶）'; (by[k] = by[k] || { n: k, a: 0, c: 0 }); by[k].a += num(t.fee_twd); by[k].c++; hit = true; }
+    if (hit) list.push(t);
+  });
+  const items = Object.values(by).sort((x, y) => y.a - x.a);
+  return { items, total: items.reduce((s2, x) => s2 + x.a, 0), list };
+}
+function drillView() {
+  const g = S.drill, m = S.rm, d = drillData(g, m);
+  const mt = num((S.monthly.find(x => x.month === m) || {}).expense);
+  const pct = (a, b) => (b > 0 ? Math.round(a / b * 1000) / 10 + '%' : '—');
+  return '<div class="ph"><div class="pa"><button class="btn sm sec" data-act="drillBack">‹ 返回月報</button><h2>' + esc(g) + '</h2></div><div class="pa"><button class="btn sm sec" data-act="rmon" data-d="-1">‹</button><b>' + m + '</b><button class="btn sm sec" data-act="rmon" data-d="1">›</button></div></div>' +
+    '<div class="sum"><div>' + esc(g) + '合計<b class="e">' + money(d.total) + '</b></div><div>占本月支出<b>' + pct(d.total, mt) + '</b></div><div>筆數<b>' + d.list.length + '</b></div></div>' +
+    '<div class="panel"><h3>細項占比</h3>' + (d.items.length ? d.items.map(x => '<div class="crow"><div><span>' + esc(x.n) + ' <small class="mute">' + x.c + ' 筆</small></span><b>' + money(x.a) + ' <small>' + pct(x.a, d.total) + '</small></b></div><div class="bar"><i style="width:' + Math.max(0, Math.min(100, d.total > 0 ? x.a / d.total * 100 : 0)) + '%"></i></div></div>').join('') : '<p class="sub">這個月這個分類沒有支出</p>') + '</div>' +
+    '<div class="panel"><h3>交易明細</h3>' + (d.list.map(t => txRow(t)).join('') || '<p class="sub">沒有交易</p>') + '</div>';
 }
 function budgetForm() {
   const groups = [...new Set(S.items.filter(i => i.type === '支').map(i => i.group_name)), '金融費用'];
@@ -664,8 +688,9 @@ function body() {
     return entForm();
   }
   switch (S.page) {
+    case 'report': return S.drill ? drillView() : reportView();
     case 'dash': return dashView(); case 'add': return addView(); case 'list': return listView(); case 'acct': return acctView();
-    case 'goals': return goalsView(); case 'cards': return cardsView(); case 'subs': return subsView(); case 'report': return reportView(); case 'settings': return settingsView();
+    case 'goals': return goalsView(); case 'cards': return cardsView(); case 'subs': return subsView(); case 'settings': return settingsView();
     case 'legacy': return legacyView(); case 'more': return moreView();
   }
   return '';
@@ -688,7 +713,7 @@ const ACT = {
   },
   async logout() { await sb.auth.signOut(); },
   go(d) {
-    S.form = null; S.sort = false; S.page = d.p; render(); window.scrollTo(0, 0);
+    S.form = null; S.sort = false; S.drill = null; S.page = d.p; render(); window.scrollTo(0, 0);
     if (d.p === 'list') loadTxs().then(render);
     if (d.p === 'legacy') loadLegacy().then(render);
     if (d.p === 'add' && S.tf && S.tf.editId) { S.tf = newTf(); render(); }
@@ -723,7 +748,9 @@ const ACT = {
     S.page = 'add'; render(); window.scrollTo(0, 0);
   },
   mon(d) { S.txMonth = addMonth(S.txMonth, Number(d.d)); loadTxs().then(render); },
-  rmon(d) { S.rm = addMonth(S.rm, Number(d.d)); render(); },
+  rmon(d) { S.rm = addMonth(S.rm, Number(d.d)); if (S.drill) { S.txMonth = S.rm; loadTxs().then(render); } else render(); },
+  async catOpen(d) { S.rm = d.m; S.txMonth = d.m; S.drill = d.g; S.page = 'report'; S.form = null; render(); window.scrollTo(0, 0); await loadTxs(); render(); },
+  drillBack() { S.drill = null; render(); },
   cardNew() { openCard(null); }, cardEdit(d) { openCard(d.id); }, cardSave,
   async cardDel() { if (!confirm('刪除這張指標卡？')) return; const { error } = await sb.from('dashboard_cards').delete().eq('id', S.form.id); if (error) return toast(error.message); S.form = null; await load(); render(); },
   cardMove(d) { return moveRows('dashboard_cards', S.cards, d.id, Number(d.d)); },
