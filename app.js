@@ -19,7 +19,7 @@ const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ==
 const S = {
   user: null, page: 'dash', ready: false, offline: false,
   accts: [], goals: [], quick: [], quickOk: true, items: [], trips: [], bal: [], monthly: [], cat: [], budgets: [], cards: [], subs: [], insts: [], fx: [], recent: [],
-  txs: [], txMonth: curMonth(), q: '', rm: curMonth(), sort: false, showOff: false,
+  txs: [], incTx: [], rkind: '支', txMonth: curMonth(), q: '', rm: curMonth(), sort: false, showOff: false,
   form: null, tf: null, legacy: { q: '', p: 0, rows: [], n: 0 }, msg: '', loginErr: '', pend: store.get('pend', [])
 };
 const A = id => S.accts.find(a => a.id === id);
@@ -76,6 +76,7 @@ async function load() {
   ]);
   const bad = r.find(x => x.error);
   if (bad) throw bad.error;
+  const ix = await sb.from('transactions').select('tx_date,twd_amount,item_id').eq('type', '收').is('deleted_at', null).gte('tx_date', addMonth(curMonth(), -26) + '-01').limit(5000); S.incTx = ix.error ? [] : ix.data || [];
   const gx = await sb.from('goals').select('*').order('created_at'); S.goals = gx.error ? [] : gx.data || [];
   const qx = await sb.from('quick_entries').select('*').order('sort_order'); S.quickOk = !qx.error; S.quick = qx.error ? [] : qx.data || [];
   const k = ['accts', 'goals', 'quick', 'items', 'trips', 'bal', 'monthly', 'cat', 'budgets', 'cards', 'subs', 'insts', 'fx', 'recent'];
@@ -433,7 +434,7 @@ function catBars(m, withBudget) {
   const mx = Math.max(1, ...data.map(d => d.a));
   return data.map(d => {
     const pct = withBudget && d.b ? Math.min(100, d.a / d.b * 100) : d.a / mx * 100;
-    return '<div class="crow click" data-act="catOpen" data-g="' + esc(d.g) + '" data-m="' + m + '"><div><span>' + esc(d.g) + ' <small class="mute">›</small></span><b>' + money(d.a) + (withBudget && d.b ? ' <small>/ ' + money(d.b) + '</small>' : '') + '</b></div><div class="bar ' + (withBudget && d.b && d.a > d.b ? 'over' : '') + '"><i style="width:' + pct + '%"></i></div></div>';
+    return '<div class="crow click" data-act="catOpen" data-k="支" data-g="' + esc(d.g) + '" data-m="' + m + '"><div><span>' + esc(d.g) + ' <small class="mute">›</small></span><b>' + money(d.a) + (withBudget && d.b ? ' <small>/ ' + money(d.b) + '</small>' : '') + '</b></div><div class="bar ' + (withBudget && d.b && d.a > d.b ? 'over' : '') + '"><i style="width:' + pct + '%"></i></div></div>';
   }).join('');
 }
 function fxPanel() {
@@ -529,46 +530,55 @@ async function runNow(silent) {
   if (data && data.errors && data.errors.length) toast('有項目失敗：' + data.errors[0].name + '：' + data.errors[0].error);
 }
 
-function compareTable(m) {
-  const p = addMonth(m, -1), y = addMonth(m, -12);
-  const get = (mm, g) => num((S.cat.find(c => c.month === mm && c.grp === g) || {}).amount);
-  const groups = [...new Set(S.cat.filter(c => [m, p, y].includes(c.month)).map(c => c.grp))];
+const grpOf = id => (S.items.find(i => i.id === id) || {}).group_name || '未分類';
+function incGroup(m, g) { return S.incTx.filter(t => String(t.tx_date).slice(0, 7) === m && grpOf(t.item_id) === g).reduce((x, t) => x + num(t.twd_amount), 0); }
+function incGroups(m) { return [...new Set(S.incTx.filter(t => String(t.tx_date).slice(0, 7) === m).map(t => grpOf(t.item_id)))]; }
+function incBars(m) {
+  const data = incGroups(m).map(g => ({ g, a: incGroup(m, g) })).filter(d => d.a > 0).sort((x, y) => y.a - x.a);
+  if (!data.length) return '<p class="sub">這個月還沒有收入</p>';
+  const mx = Math.max(1, ...data.map(d => d.a));
+  return data.map(d => '<div class="crow click" data-act="catOpen" data-k="收" data-g="' + esc(d.g) + '" data-m="' + m + '"><div><span>' + esc(d.g) + ' <small class="mute">›</small></span><b>' + money(d.a) + '</b></div><div class="bar inc"><i style="width:' + d.a / mx * 100 + '%"></i></div></div>').join('');
+}
+function compareTable(m, k) {
+  const p = addMonth(m, -1), y = addMonth(m, -12), inc = k === '收';
+  const get = (mm, g) => inc ? incGroup(mm, g) : num((S.cat.find(c => c.month === mm && c.grp === g) || {}).amount);
+  const groups = inc ? [...new Set([m, p, y].flatMap(incGroups))] : [...new Set(S.cat.filter(c => [m, p, y].includes(c.month)).map(c => c.grp))];
   groups.sort((a, b) => get(m, b) - get(m, a));
-  const tot = mm => num((S.monthly.find(x => x.month === mm) || {}).expense);
-  const diff = (a, b) => { if (!b) return a ? '<small class="e">新增</small>' : ''; const d = (a - b) / b * 100; return '<small class="' + (d > 0 ? 'e' : 'i') + '">' + (d > 0 ? '+' : '') + Math.round(d) + '%</small>'; };
-  const mz = v => (v ? money(v) : '—'); const row = (n, a, b, c, bold) => '<div class="' + (bold ? 'bd' : '') + '">' + esc(n) + '</div><div class="r ' + (bold ? 'bd' : '') + '">' + money(a) + '</div><div class="r ' + (bold ? 'bd' : '') + '">' + mz(b) + '<br>' + diff(a, b) + '</div><div class="r ' + (bold ? 'bd' : '') + '">' + mz(c) + '<br>' + diff(a, c) + '</div>';
+  const tot = mm => num((S.monthly.find(x => x.month === mm) || {})[inc ? 'income' : 'expense']);
+  const good = d => (inc ? d > 0 : d < 0);
+  const diff = (a, b) => { if (!b) return a ? '<small class="' + (inc ? 'i' : 'e') + '">新增</small>' : ''; const d = (a - b) / b * 100; return '<small class="' + (good(d) ? 'i' : 'e') + '">' + (d > 0 ? '+' : '') + Math.round(d) + '%</small>'; };
+  const mz = v => (v ? money(v) : '—');
+  const row = (n, a, b, c, bold) => '<div class="' + (bold ? 'bd' : '') + '">' + esc(n) + '</div><div class="r ' + (bold ? 'bd' : '') + '">' + money(a) + '</div><div class="r ' + (bold ? 'bd' : '') + '">' + mz(b) + '<br>' + diff(a, b) + '</div><div class="r ' + (bold ? 'bd' : '') + '">' + mz(c) + '<br>' + diff(a, c) + '</div>';
   return '<div class="cmp"><div class="h">分類</div><div class="h r">' + m.slice(5) + ' 月</div><div class="h r">上月 ' + p.slice(5) + '</div><div class="h r">去年 ' + y + '</div>' +
-    row('支出合計', tot(m), tot(p), tot(y), true) + groups.map(g => row(g, get(m, g), get(p, g), get(y, g))).join('') + '</div><p class="sub">百分比＝本月比該月增減（紅色＝花得比較多）。</p>';
+    row(inc ? '收入合計' : '支出合計', tot(m), tot(p), tot(y), true) + groups.map(g => row(g, get(m, g), get(p, g), get(y, g))).join('') + '</div><p class="sub">百分比＝本月比該月增減（' + (inc ? '綠色＝收入比較多' : '紅色＝花得比較多') + '）。</p>';
 }
 function reportView() {
-  const m = S.rm, r = S.monthly.find(x => x.month === m) || {}, inc = num(r.income), exp = num(r.expense);
+  const m = S.rm, r = S.monthly.find(x => x.month === m) || {}, inc = num(r.income), exp = num(r.expense), k = S.rkind;
   return '<div class="ph"><h2>月報</h2><div class="pa"><button class="btn sm sec" data-act="rmon" data-d="-1">‹</button><b>' + m + '</b><button class="btn sm sec" data-act="rmon" data-d="1">›</button></div></div>' +
     '<div class="sum"><div>收入<b class="i">' + money(inc) + '</b></div><div>支出<b class="e">' + money(exp) + '</b></div><div>結餘<b>' + money(inc - exp) + '</b></div></div>' +
     '<div class="panel"><h3>近 12 個月收支</h3>' + trend(12, m) + '</div>' +
-    '<div class="two"><div class="panel"><h3>分類支出與預算 <button class="btn sm sec" data-act="budgetEdit">設定預算</button></h3>' + catBars(m, true) + '</div><div class="panel"><h3>和上月、去年同月比較</h3>' + compareTable(m) + '</div></div>';
+    '<div class="seg" style="grid-template-columns:repeat(2,1fr);margin-bottom:10px"><button data-act="rkind" data-k="支" class="' + (k === '支' ? 'on' : '') + '">支出</button><button data-act="rkind" data-k="收" class="' + (k === '收' ? 'on' : '') + '">收入</button></div>' +
+    '<div class="two"><div class="panel"><h3>' + (k === '收' ? '收入分類' : '分類支出與預算 <button class="btn sm sec" data-act="budgetEdit">設定預算</button>') + '</h3>' + (k === '收' ? incBars(m) : catBars(m, true)) + '</div><div class="panel"><h3>和上月、去年同月比較</h3>' + compareTable(m, k) + '</div></div>';
 }
-function drillData(g, m) {
-  const grpOf = id => (S.items.find(i => i.id === id) || {}).group_name || '未分類';
+function drillData(g, m, k) {
   const by = {}, list = [];
   S.txs.forEach(t => {
     if (t.type === '轉帳') return;
     let hit = false;
-    if (t.type === '支') {
-      if (grpOf(t.item_id) === g) { const k = itemName(t.item_id) || '未分類', v = num(t.twd_amount); (by[k] = by[k] || { n: k, a: 0, c: 0 }); by[k].a += v; by[k].c++; hit = true; }
-    }
-    if (g === '金融費用' && num(t.fee_twd) !== 0) { const k = '手續費（記帳時附帶）'; (by[k] = by[k] || { n: k, a: 0, c: 0 }); by[k].a += num(t.fee_twd); by[k].c++; hit = true; }
+    if (t.type === k && grpOf(t.item_id) === g) { const nm = itemName(t.item_id) || '未分類', v = num(t.twd_amount); (by[nm] = by[nm] || { n: nm, a: 0, c: 0 }); by[nm].a += v; by[nm].c++; hit = true; }
+    if (k === '支' && g === '金融費用' && num(t.fee_twd) !== 0) { const nm = '手續費（記帳時附帶）'; (by[nm] = by[nm] || { n: nm, a: 0, c: 0 }); by[nm].a += num(t.fee_twd); by[nm].c++; hit = true; }
     if (hit) list.push(t);
   });
   const items = Object.values(by).sort((x, y) => y.a - x.a);
   return { items, total: items.reduce((s2, x) => s2 + x.a, 0), list };
 }
 function drillView() {
-  const g = S.drill, m = S.rm, d = drillData(g, m);
-  const mt = num((S.monthly.find(x => x.month === m) || {}).expense);
+  const g = S.drill, m = S.rm, k = S.rkind, d = drillData(g, m, k), cls = k === '收' ? 'i' : 'e';
+  const mt = num((S.monthly.find(x => x.month === m) || {})[k === '收' ? 'income' : 'expense']);
   const pct = (a, b) => (b > 0 ? Math.round(a / b * 1000) / 10 + '%' : '—');
   return '<div class="ph"><div class="pa"><button class="btn sm sec" data-act="drillBack">‹ 返回月報</button><h2>' + esc(g) + '</h2></div><div class="pa"><button class="btn sm sec" data-act="rmon" data-d="-1">‹</button><b>' + m + '</b><button class="btn sm sec" data-act="rmon" data-d="1">›</button></div></div>' +
-    '<div class="sum"><div>' + esc(g) + '合計<b class="e">' + money(d.total) + '</b></div><div>占本月支出<b>' + pct(d.total, mt) + '</b></div><div>筆數<b>' + d.list.length + '</b></div></div>' +
-    '<div class="panel"><h3>細項占比</h3>' + (d.items.length ? d.items.map(x => '<div class="crow"><div><span>' + esc(x.n) + ' <small class="mute">' + x.c + ' 筆</small></span><b>' + money(x.a) + ' <small>' + pct(x.a, d.total) + '</small></b></div><div class="bar"><i style="width:' + Math.max(0, Math.min(100, d.total > 0 ? x.a / d.total * 100 : 0)) + '%"></i></div></div>').join('') : '<p class="sub">這個月這個分類沒有支出</p>') + '</div>' +
+    '<div class="sum"><div>' + esc(g) + '合計<b class="' + cls + '">' + money(d.total) + '</b></div><div>占本月' + (k === '收' ? '收入' : '支出') + '<b>' + pct(d.total, mt) + '</b></div><div>筆數<b>' + d.list.length + '</b></div></div>' +
+    '<div class="panel"><h3>細項占比</h3>' + (d.items.length ? d.items.map(x => '<div class="crow"><div><span>' + esc(x.n) + ' <small class="mute">' + x.c + ' 筆</small></span><b>' + money(x.a) + ' <small>' + pct(x.a, d.total) + '</small></b></div><div class="bar ' + (k === '收' ? 'inc' : '') + '"><i style="width:' + Math.max(0, Math.min(100, d.total > 0 ? x.a / d.total * 100 : 0)) + '%"></i></div></div>').join('') : '<p class="sub">這個月這個分類沒有' + (k === '收' ? '收入' : '支出') + '</p>') + '</div>' +
     '<div class="panel"><h3>交易明細</h3>' + (d.list.map(t => txRow(t)).join('') || '<p class="sub">沒有交易</p>') + '</div>';
 }
 function budgetForm() {
@@ -749,7 +759,8 @@ const ACT = {
   },
   mon(d) { S.txMonth = addMonth(S.txMonth, Number(d.d)); loadTxs().then(render); },
   rmon(d) { S.rm = addMonth(S.rm, Number(d.d)); if (S.drill) { S.txMonth = S.rm; loadTxs().then(render); } else render(); },
-  async catOpen(d) { S.rm = d.m; S.txMonth = d.m; S.drill = d.g; S.page = 'report'; S.form = null; render(); window.scrollTo(0, 0); await loadTxs(); render(); },
+  rkind(d) { S.rkind = d.k; render(); },
+  async catOpen(d) { S.rkind = d.k || '支'; S.rm = d.m; S.txMonth = d.m; S.drill = d.g; S.page = 'report'; S.form = null; render(); window.scrollTo(0, 0); await loadTxs(); render(); },
   drillBack() { S.drill = null; render(); },
   cardNew() { openCard(null); }, cardEdit(d) { openCard(d.id); }, cardSave,
   async cardDel() { if (!confirm('刪除這張指標卡？')) return; const { error } = await sb.from('dashboard_cards').delete().eq('id', S.form.id); if (error) return toast(error.message); S.form = null; await load(); render(); },
